@@ -1,11 +1,11 @@
 # 架构
 
-> v1.0 · 2026-11-11。对应 [游戏设计文档](GDD.md) 和 [垂直切片规格](SLICE.md)。
+> v1.1 · 2026-11-26。对应 [游戏设计文档](GDD.md) 和 [垂直切片规格](SLICE.md)。
 
 ## 1. 原则
 
 1. **内核是纯的。** 模拟内核不碰界面、时钟和网络。随机数由种子驱动，状态可以整体序列化。同一个种子加同一串操作，永远得到同一个结果。
-2. **真相只在内核里。** 界面拿到的是一份去掉了真相的视图。只有结局时才揭开。
+2. **真相只在内核里。** 界面拿到的是一份去掉了真相的视图。只有结局时才揭开。开局时真相和种子定下这一局的“世界”（四个特征的读数、线索的位置、朝堂上事情的先后），证据只从读数画出来，所以证据本身不会泄露真相。
 3. **内容是数据。** 真相、星系、签字事项、数值都放在 `content/`，改它们不用动逻辑。
 4. **模型只负责措辞。** 它拿到事实，产出文字，不能改变状态。每一处都有模板兜底。
 5. **先简单。** 一个包，不引入界面框架。等复杂到需要时再拆。
@@ -43,6 +43,8 @@ publicView(state) -> PublicView         // 给界面用，不含真相
 - 亲自上手的小操作在界面里进行，界面把成绩算成 0 到 1 的技巧值写进操作，内核只做换算。所以重放照样成立。
 - 两种时间在内核里是两个函数：花清醒日，和让世界过去若干年。后者负责能源、科研、探测器抵达和命运的结算。
 - 命运是一个由状态算出来的值，不单独存储，所以不会和别的数值对不上。
+- 朝堂的事在每次操作之后检查：取得的证据类数够了，就提出这一局的下一件。
+- `core/deduce.ts` 从视图里的观测读出特征、算出还剩哪几种解释。只给模拟对局和测试用，界面不用它：推理板由玩家自己标。
 - 视图里的命运只有格数。精确的数值随操作涨落，等于把真相说出来，所以结局之后才给。在途的探测器也一样：视图里只有预计的年份，没有它的结局。
 
 ## 4. 存档与重放
@@ -63,23 +65,25 @@ publicView(state) -> PublicView         // 给界面用，不含真相
 |---|---|
 | 确定性 | 同一个种子和操作序列得到完全相同的状态 |
 | 视图不泄密 | 给界面的视图里没有真相 |
-| 证据可区分 | 任意两种真相至少有两类证据不同 |
+| 证据只看读数 | 读数相同的两局，玩家看到的证据一模一样；粗的结果没有读数 |
+| 推理的结构 | 每条读数都和两种解释相容；四类齐了一定只剩一种 |
 | 两种时间 | 亲自做只花清醒日，交给 AI 只花世界年 |
 | 命运的驱动 | 同样的操作在不同真相下命运不同，且符合权重 |
-| 可通关 | 每种真相都有一条走到"明断"的路线 |
+| 可通关 | 模拟玩家照“下一步”走、用排除法推理，每种真相多数局走得到“明断” |
+| 验收线 | 模拟对局的结果落在 SLICE 第 9 节定的范围里 |
 | 结局表 | 每个结局的条件各有一个用例 |
 
 ## 7. 目录
 
 ```
 src/
-  content/   balance.ts  truths.ts  systems.ts  leads.ts  relics.ts  court.ts  augments.ts
-  core/      types.ts  rng.ts  evidence.ts  game.ts
+  content/   balance.ts  truths.ts  evidence.ts  systems.ts  leads.ts  relics.ts  court.ts  augments.ts
+  core/      types.ts  rng.ts  evidence.ts  deduce.ts  game.ts
   app/       store.ts  record.ts  guide.ts  app.ts  screens.ts  draw.ts  minigames.ts  scribe.ts  labels.ts  style.css
   ai/        templates.ts
   main.ts
-tests/       core.test.ts  templates.test.ts  record.test.ts  guide.test.ts  helpers.ts
-scripts/     sim.ts  playtest.ts  text.ts
+tests/       core.test.ts  deduce.test.ts  balance.test.ts  templates.test.ts  record.test.ts  guide.test.ts  helpers.ts
+scripts/     bot.ts  sim.ts  playtest.ts  text.ts
 docs/
 ```
 
