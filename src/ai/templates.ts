@@ -5,8 +5,8 @@
  */
 import type { Scribe } from '../app/scribe';
 import { AUGMENTS } from '../content/augments';
-import { COURT, FACTIONS } from '../content/court';
-import { LEADS } from '../content/leads';
+import { COURT, FACTIONS, ROGUE } from '../content/court';
+import { LEADS, leadText } from '../content/leads';
 import { RELICS } from '../content/relics';
 import { SYSTEMS, findBody } from '../content/systems';
 import { RESPONSES, TRUTHS } from '../content/truths';
@@ -17,6 +17,7 @@ const EVIDENCE: Record<EvidenceId, string> = { signal: '旧信号', infrared: '�
 const ENDINGS: Record<EndingId, string> = {
   clear: '明断',
   powerless: '知而不能行',
+  late: '迟悟',
   lucky: '侥幸',
   failed: '失察',
   undecided: '未决',
@@ -52,7 +53,9 @@ function logLine(e: LogEntry): string {
     case 'salvage':
       return e.mode === 'self' ? `你亲自取回了${RELICS[e.relic].title}。` : `AI 取回了${RELICS[e.relic].title}，只取出一半。`;
     case 'lead':
-      return `线索：${LEADS[e.lead].title}。${LEADS[e.lead].text}`;
+      return `线索：${LEADS[e.lead].title}。${leadText(e.lead, e.body)}`;
+    case 'rogue':
+      return ROGUE[e.faction].text;
     case 'investigate':
       return e.mode === 'self'
         ? `你亲自调查了${bodyName(e.body)}。${EVIDENCE[e.evidence]}的结果已归档。`
@@ -97,7 +100,7 @@ function briefing(view: PublicView, since: number): string[] {
   for (const e of events) {
     if (e.t === 'level') continue;
     // 途中出现的线索，简报里说清楚是怎么注意到的。
-    lines.push(e.t === 'lead' ? (LEADS[e.lead].found ?? logLine(e)) : logLine(e));
+    lines.push(e.t === 'lead' && LEADS[e.lead].found ? leadText(e.lead, e.body, 'found') : logLine(e));
   }
   const here = SYSTEMS[view.location];
   lines.push(here.role.startsWith(here.starLabel) ? `录事：${here.role}` : `录事：${here.starLabel}。${here.role}`);
@@ -113,22 +116,21 @@ function chief(id: keyof typeof FACTIONS): { speaker: string; role: string } {
 const CLERK = { speaker: '录事', role: '只陈述事实' };
 
 function courtReports(item: CourtId, view: PublicView): Report[] {
-  const energy = Math.floor(view.energy);
   switch (item) {
     case 'beacon':
       return [
         {
           ...CLERK,
-          text: `建信标需能源 60，现有 ${energy}。信号一旦发出，追不回来。档案里，三百光年内没有仍在发出的人工信号。`,
+          text: '信标的能源由远望派自己出。信号一旦发出，追不回来。档案里，三百光年内没有仍在发出的人工信号。',
         },
-        { ...chief('outward'), text: '两颗恒星的功率，够让三百光年内都听见。沉默也许只是因为没人先开口。不发这一声，我们永远不知道外面有没有人。' },
+        { ...chief('outward'), text: '一座信标，够让三百光年内都听见。沉默也许只是因为没人先开口。不发这一声，我们永远不知道外面有没有人。回波还能替我们校准航道。' },
         { ...chief('guard'), text: '发出去的信号收不回来。我们不知道外面有什么，这本身就是不该出声的理由。' },
         { ...chief('inward'), text: '向外喊话花的能源，本可以用在万象上。外面即使有人，也未必比里面更值得去。' },
       ];
     case 'wanxiang':
       return [
-        { ...CLERK, text: `划拨是永久的。此后每年的科研算力是现在的七成，现在是每年 ${view.computePerYear.toFixed(1)} 点。` },
-        { ...chief('inward'), text: '万象里已经有比这场远征更多的东西。划出三成算力不是放弃寻找，是让等待的人有地方可去。' },
+        { ...CLERK, text: `划拨是永久的。此后每年的科研算力是现在的七成，现在是每年 ${view.computePerYear.toFixed(1)} 点。万象替你保管一部分记忆之后，你的清醒日加 6。` },
+        { ...chief('inward'), text: '万象里已经有比这场远征更多的东西。划出三成算力不是放弃寻找，是让等待的人有地方可去。你也可以在里面歇一歇。' },
         { ...chief('outward'), text: '少三成算力，推进和仪器都要慢三成。我们是出来找答案的。' },
         { ...chief('guard'), text: '向内至少是安静的。但我不喜欢“永久”二字，收不回的决定越少越好。' },
       ];
@@ -146,6 +148,7 @@ function courtReports(item: CourtId, view: PublicView): Report[] {
 const VERDICTS: Record<EndingId, string> = {
   clear: '执政官看懂了沉默，并让文明照着做了。',
   powerless: '执政官看懂了沉默。签下的令却没有人执行：各派早已各行其是。',
+  late: '执政官看懂了沉默，只是晚了。早先签下的那一件事，已经把文明推上了同一条路。',
   lucky: '执政官读错了沉默。签下的令碰巧没有造成损失。',
   failed: '执政官签下的令，让文明付出了代价。',
   undecided: '同样的命运先到了。执政官没有来得及下结论。',

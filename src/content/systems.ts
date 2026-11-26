@@ -6,7 +6,7 @@
 export type SystemId = 'home' | 'g2' | 'm7' | 'p12' | 'r3' | 'j14';
 export type StarKind = 'yellow' | 'binary' | 'red' | 'pulsar' | 'none' | 'orange';
 export type BodyKind = 'rocky' | 'ocean' | 'gas' | 'ringed' | 'lava' | 'eyeball' | 'rogue' | 'ice';
-/** pulsar 是干扰项：看起来像信号，其实是自然天体。 */
+/** 异常的种类。哪个天体上有异常由线索决定，见 leads.ts。pulsar 是干扰项：看起来像信号，其实是自然天体。 */
 export type AnomalyKind = 'signal' | 'pulsar' | 'ruins' | 'infrared';
 
 export interface WonderDef {
@@ -24,9 +24,6 @@ export interface BodyDef {
   /** 观景时看到的。 */
   scene: string;
   wonder?: WonderDef;
-  anomaly?: AnomalyKind;
-  /** 亲自调查这处异常要花的清醒日。 */
-  investigateDays?: number;
 }
 
 export interface SystemDef {
@@ -120,8 +117,6 @@ export const SYSTEMS: Record<SystemId, SystemDef> = {
         resource: 15,
         scene: '永远一面朝着恒星：正午点是沙漠，背面是冰原，中间一圈细长的晨昏线。',
         wonder: { name: '眼球世界', basis: '红矮星近旁的行星容易被潮汐锁定。理论。' },
-        anomaly: 'ruins',
-        investigateDays: 12,
       },
       { id: 'm7-2', name: '内侧岩石世界', kind: 'rocky', resource: 25, scene: '红色的光下，岩石没有别的颜色。' },
       { id: 'm7-3', name: '外侧岩石世界', kind: 'rocky', resource: 20, scene: '恒星在这里只是一个暗红的小圆点。' },
@@ -147,7 +142,6 @@ export const SYSTEMS: Record<SystemId, SystemDef> = {
         resource: 30,
         scene: '一颗死去的恒星，光束每秒扫过几十次。',
         wonder: { name: '脉冲星行星', basis: '最早被发现的系外行星就绕着脉冲星 PSR B1257+12。已观测。' },
-        anomaly: 'pulsar',
       },
       { id: 'p12-2', name: '外侧岩石世界', kind: 'rocky', resource: 25, scene: '地表被辐射烤成了玻璃。' },
     ],
@@ -172,7 +166,6 @@ export const SYSTEMS: Record<SystemId, SystemDef> = {
         resource: 30,
         scene: '没有太阳，只有自身的余热和头顶完整的银河。',
         wonder: { name: '流浪行星', basis: '不绕任何恒星的行星已有多个候选体。已观测到候选。' },
-        anomaly: 'signal',
       },
     ],
   },
@@ -204,8 +197,6 @@ export const SYSTEMS: Record<SystemId, SystemDef> = {
         resource: 20,
         scene: '冰壳的裂缝里喷出水汽，在阳光里结成一道弧。',
         wonder: { name: '冰下海洋', basis: '土卫二的喷流被探测器直接观测到，木卫二也有冰下海洋的强证据。已观测。' },
-        anomaly: 'infrared',
-        investigateDays: 8,
       },
     ],
   },

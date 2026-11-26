@@ -7,7 +7,7 @@ import type { Action, Cost, GameState, PublicView, TruthId } from '../core/types
 import { IDLE_CAP_SECONDS, NO_ANSWERS, RECORD_KIND } from './record';
 import type { Answers, GameRecord } from './record';
 
-const SAVE_KEY = 'great-silence-save-v3';
+const SAVE_KEY = 'great-silence-save-v4';
 
 const IDLE_CAP_MS = IDLE_CAP_SECONDS * 1000;
 
@@ -67,10 +67,8 @@ function load(): SaveFile | null {
     if (!raw) return null;
     const file = JSON.parse(raw) as SaveFile;
     if (!Array.isArray(file.actions)) return null;
-    // 第 3 版只是少了遗物：补上就能接着玩。
-    const old = file.state as unknown as { version: number; relics?: GameState['relics'] };
-    if (old?.version === 3) file.state = { ...(file.state as GameState), version: 4, relics: old.relics ?? {} };
-    return file.state?.version === 4 ? file : null;
+    // 第 5 版改了证据和朝堂，旧存档接不上，重开。
+    return file.state?.version === 5 ? file : null;
   } catch {
     return null;
   }

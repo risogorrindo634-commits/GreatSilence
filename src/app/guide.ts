@@ -24,7 +24,7 @@ export function gap(text: string): string {
 
 export type Next =
   | { kind: 'court' }
-  | { kind: 'here'; lead: LeadId }
+  | { kind: 'here'; lead: LeadId; body: string }
   | { kind: 'relic'; relic: RelicId }
   | { kind: 'detour'; to: SystemId; relic: RelicId; energy: number; target: SystemId; short: number }
   | { kind: 'probe'; distance: number; short: number }
@@ -39,15 +39,15 @@ export function nextTarget(view: PublicView): Next {
   if (view.pending) return { kind: 'court' };
 
   const open = view.leads.filter((l) => l.status === 'open');
-  const here = open.find((l) => LEADS[l.id].system === view.location);
-  if (here) return { kind: 'here', lead: here.id };
+  const here = open.find((l) => l.system === view.location && l.body);
+  if (here) return { kind: 'here', lead: here.id, body: here.body! };
   const relic = view.relics.find((r) => !r.taken && RELICS[r.id].system === view.location);
   if (relic) return { kind: 'relic', relic: relic.id };
 
   const toK41 = distance(SYSTEMS[view.location].pos, PROBE_TARGET.pos);
   const probeOpen = open.some((l) => l.id === 'probe');
   const targets = view.systems
-    .filter((s) => !s.current && s.lead === 'open' && s.travel)
+    .filter((s) => !s.current && s.travel && open.some((l) => l.system === s.id))
     .sort((a, b) => a.travel!.distance - b.travel!.distance);
 
   if (probeOpen && (targets.length === 0 || toK41 <= PROBE_NEAR)) {
@@ -55,7 +55,7 @@ export function nextTarget(view: PublicView): Next {
   }
   const to = targets[0];
   if (to) {
-    const lead = open.find((l) => LEADS[l.id].system === to.id)!;
+    const lead = open.find((l) => l.system === to.id)!;
     const short = Math.max(0, Math.ceil(to.travel!.energy - view.energy));
     // 能源不够时，如果有一处知道的能源储备去得了，建议先绕过去。
     if (short > 0) {
@@ -76,8 +76,26 @@ export function nextTarget(view: PublicView): Next {
   return { kind: 'conclude' };
 }
 
+/** 取得了几类证据。干扰项不算。 */
+function evidenceTypes(view: PublicView): number {
+  return view.evidence.filter((o) => o.id !== 'pulsar').length;
+}
+
+/**
+ * 有了两类证据之后，往前走的那几种提示后面加一句：可以停下来想想了。
+ * 只提醒，不替玩家判断够不够。
+ */
+const ENOUGH = '已有两类证据：放在一起只剩一种解释说得通的话，就可以去“推理”下结论了。';
+
 /** 读数栏下面那一行。 */
 export function nextStep(view: PublicView): string {
+  const text = stepText(view);
+  const next = nextTarget(view);
+  const onward = next.kind === 'travel' || next.kind === 'detour' || next.kind === 'probe';
+  return onward && evidenceTypes(view) >= 2 ? `${text}${ENOUGH}` : text;
+}
+
+function stepText(view: PublicView): string {
   const next = nextTarget(view);
   switch (next.kind) {
     case 'none':
@@ -111,7 +129,7 @@ export function nextStep(view: PublicView): string {
 export function leadNote(view: PublicView, lead: LeadView): string {
   const def = LEADS[lead.id];
   if (lead.status === 'done') return '已取得，在“推理”里。';
-  const where = def.system ? `在${gap(placeName(def.system))}。` : '';
+  const where = lead.system ? `在${gap(placeName(lead.system))}。` : '';
   switch (def.evidence) {
     case 'ruins':
     case 'infrared':

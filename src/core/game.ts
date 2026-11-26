@@ -7,16 +7,16 @@
  *   publicView(state)        -> 给界面用的视图，不含真相
  */
 import { BALANCE as B } from '../content/balance';
-import { COURT, COURT_IDS, FACTION_IDS, courtAt } from '../content/court';
-import type { FactionId } from '../content/court';
-import { LEADS, LEAD_IDS } from '../content/leads';
-import type { LeadDef } from '../content/leads';
+import { COURT, COURT_IDS, FACTION_IDS } from '../content/court';
+import type { CourtId, FactionId } from '../content/court';
+import { LEADS, LEAD_IDS, PLACED_LEADS } from '../content/leads';
+import type { LeadDef, LeadId, PlacedLead } from '../content/leads';
 import { RELICS, RELIC_IDS } from '../content/relics';
 import type { RelicDef } from '../content/relics';
 import { BODY_IDS, PROBE_TARGET, START_SYSTEM, SYSTEMS, SYSTEM_IDS, distance, findBody } from '../content/systems';
-import type { BodyDef, SystemId } from '../content/systems';
-import { RESPONSE_IDS, TRUTHS, TRUTH_IDS } from '../content/truths';
-import type { ResponseId, TruthId } from '../content/truths';
+import type { AnomalyKind, BodyDef, SystemId } from '../content/systems';
+import { FEATURE_IDS, RESPONSE_IDS, TRUTHS, TRUTH_IDS } from '../content/truths';
+import type { Feature, ResponseId, TruthId } from '../content/truths';
 import { observe } from './evidence';
 import { nextRandom, seedState } from './rng';
 import { EVIDENCE_IDS, LINE_IDS } from './types';
@@ -25,25 +25,65 @@ import type {
   BodyState,
   Cost,
   EndingId,
-  EvidenceId,
   GameState,
   LeadStatus,
   LineId,
   LogEvent,
   PublicView,
   SystemView,
+  World,
 } from './types';
 
 // ---------------------------------------------------------------- 开局
+
+/** 遗迹、旧信号、红外三条线索可以落在哪些天体上：三者各在一个星系。 */
+export const LEAD_LAYOUTS: readonly Record<PlacedLead, string>[] = (() => {
+  const out: Record<PlacedLead, string>[] = [];
+  const system = (body: string): SystemId | undefined => findBody(body)?.system;
+  for (const ruins of Object.keys(LEADS.ruins.places))
+    for (const signal of Object.keys(LEADS.signal.places))
+      for (const infrared of Object.keys(LEADS.infrared.places)) {
+        const systems = new Set([system(ruins), system(signal), system(infrared)]);
+        if (systems.size === 3) out.push({ ruins, signal, infrared });
+      }
+  return out;
+})();
+
+/**
+ * 这一局的世界：四个特征的读数、线索的位置、朝堂上事情的先后。
+ * 每一个随机数无论用不用都抽，这样同一个种子在不同真相下用的是同一串随机数。
+ */
+function makeWorld(truth: TruthId, rng: number): { world: World; rng: number } {
+  let state = rng;
+  const draw = (): number => {
+    const r = nextRandom(state);
+    state = r.state;
+    return r.value;
+  };
+  const readings = {} as Record<Feature, boolean>;
+  for (const f of FEATURE_IDS) {
+    const roll = draw();
+    const e = TRUTHS[truth].features[f];
+    readings[f] = e === 'either' ? roll < 0.5 : e === 'yes';
+  }
+  const leads = LEAD_LAYOUTS[Math.floor(draw() * LEAD_LAYOUTS.length)]!;
+  const court = [...COURT_IDS];
+  for (let i = court.length - 1; i > 0; i--) {
+    const j = Math.floor(draw() * (i + 1));
+    [court[i], court[j]] = [court[j]!, court[i]!];
+  }
+  return { world: { readings, leads: { ...leads }, court }, rng: state };
+}
 
 export function createGame(seed: number, truth?: TruthId): GameState {
   // 无论是否指定真相都抽一次，这样同一个种子在不同真相下用的是同一串随机数。
   const roll = nextRandom(seedState(seed));
   const picked = truth ?? TRUTH_IDS[Math.floor(roll.value * TRUTH_IDS.length)] ?? 'dream';
-  // 猎手掐断探测器的距离每局不同，这样只有“两艘在同一处没了声音”才说明问题。
+  // 探测器失联的距离每局不同，这样只有“两艘在同一处没了声音”才说明问题。
   const radiusRoll = nextRandom(roll.state);
   const [nearest, farthest] = B.probe.silenceRadius;
   const silenceRadius = Math.round((nearest + (farthest - nearest) * radiusRoll.value) * 10) / 10;
+  const made = makeWorld(picked, radiusRoll.state);
 
   const bodies: Record<string, BodyState> = {};
   for (const id of BODY_IDS) {
@@ -51,10 +91,11 @@ export function createGame(seed: number, truth?: TruthId): GameState {
   }
 
   const state: GameState = {
-    version: 4,
+    version: 5,
     seed,
-    rng: radiusRoll.state,
+    rng: made.rng,
     truth: picked,
+    world: made.world,
     silenceRadius,
     year: 0,
     wakeDays: B.start.wakeDays,
@@ -71,6 +112,7 @@ export function createGame(seed: number, truth?: TruthId): GameState {
     sleepStreak: 0,
     arrays: [],
     beaconYears: [],
+    outwardYears: [],
     probes: [],
     research: {
       allocation: { propulsion: 0.25, longevity: 0.25, harvest: 0.25, cosmology: 0.25 },
@@ -122,6 +164,23 @@ export function incomePerYear(state: GameState): number {
   return sum;
 }
 
+/** 一条线索这一局在哪里。K-41 没有位置。 */
+export function leadPlace(state: GameState, id: LeadId): { system: SystemId; body: string } | null {
+  const body = (PLACED_LEADS as readonly string[]).includes(id) ? state.world.leads[id as PlacedLead] : (Object.keys(LEADS[id].places)[0] ?? null);
+  if (!body) return null;
+  const found = findBody(body);
+  return found ? { system: found.system, body } : null;
+}
+
+/** 这个天体上有什么异常：只看这一局线索落在哪里，与玩家知不知道无关。 */
+export function anomalyAt(state: GameState, body: string): AnomalyKind | null {
+  for (const id of LEAD_IDS) {
+    const kind = LEADS[id].evidence;
+    if (kind !== 'probe' && leadPlace(state, id)?.body === body) return kind;
+  }
+  return null;
+}
+
 function researchRate(state: GameState): number {
   let rate = 1;
   for (const id of COURT_IDS) {
@@ -143,6 +202,7 @@ export function conspicuity(state: GameState): number {
   let sum = 0;
   for (const a of state.arrays) sum += B.fate.conspicuityPerArray * seen(a.year);
   for (const year of state.beaconYears) sum += B.fate.conspicuityPerBeacon * seen(year);
+  for (const year of state.outwardYears) sum += B.factions.outwardConspicuity * seen(year);
   for (const p of state.probes) sum += B.fate.conspicuityPerProbe * seen(p.launchedYear);
   return sum;
 }
@@ -217,10 +277,10 @@ function aiTuneClarity(state: GameState): number {
   return level(state, 'cosmology') >= c.aiTuneAt ? c.aiTuneClarity : B.tune.ai;
 }
 
-function investigateDays(state: GameState, def: BodyDef): number {
+function investigateDays(state: GameState, kind: 'ruins' | 'infrared'): number {
   const c = B.research.cosmology;
   const saved = level(state, 'cosmology') >= c.investigateAt ? c.investigateDaysSaved : 0;
-  return Math.max(1, (def.investigateDays ?? 10) - saved);
+  return Math.max(1, B.investigate.days[kind] - saved);
 }
 
 function aiInvestigateYears(state: GameState): number {
@@ -238,8 +298,10 @@ export function relicKnown(state: GameState, def: RelicDef): boolean {
   return def.known === 'archive' || state.visited.includes(def.system);
 }
 
-function evidenceOf(def: BodyDef): EvidenceId | null {
-  return def.anomaly ?? null;
+/** 取得了几类证据：旧信号、红外、遗迹，以及有了消息的探测器。干扰项不算。 */
+export function evidenceTypes(state: GameState): number {
+  const e = state.evidence;
+  return [e.signal, e.infrared, e.ruins, e.probe].filter(Boolean).length;
 }
 
 // ---------------------------------------------------------------- 花费与合法性
@@ -253,8 +315,8 @@ export function cost(state: GameState, action: Action): Cost {
       return { ...FREE, days: B.view.days };
     case 'investigate': {
       if (action.mode === 'ai') return { ...FREE, years: aiInvestigateYears(state) };
-      const found = findBody(action.body);
-      return { ...FREE, days: found ? investigateDays(state, found.body) : 0 };
+      const kind = anomalyAt(state, action.body);
+      return { ...FREE, days: kind === 'ruins' || kind === 'infrared' ? investigateDays(state, kind) : 0 };
     }
     case 'tune':
       return action.mode === 'self' ? { ...FREE, days: B.tune.days } : FREE;
@@ -275,10 +337,6 @@ export function cost(state: GameState, action: Action): Cost {
       return { ...FREE, energy: B.probe.energy };
     case 'wait':
       return { ...FREE, years: action.years };
-    case 'rule': {
-      const energy = action.decision === 'sign' ? -(COURT[action.item]?.sign.energy ?? 0) : 0;
-      return { ...FREE, energy: Math.max(0, energy) };
-    }
     case 'depart': {
       if (!SYSTEMS[action.to] || action.to === state.location) return FREE;
       const t = travel(state, action.to);
@@ -293,10 +351,10 @@ function isSkill(x: unknown): boolean {
   return typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1;
 }
 
-/** 这个天体在当前星系里吗；在就返回它的定义。 */
-function localBody(state: GameState, id: string): BodyDef | null {
+/** 这个天体在当前星系里吗。 */
+function localBody(state: GameState, id: string): boolean {
   const found = findBody(id);
-  return found && found.system === state.location ? found.body : null;
+  return !!found && found.system === state.location;
 }
 
 /** 能做就返回 null，不能做就返回原因。 */
@@ -327,9 +385,8 @@ function canSpecific(state: GameState, action: Action): string | null {
       return null;
     }
     case 'investigate': {
-      const def = localBody(state, action.body);
-      if (!def) return '它不在这个星系。';
-      const id = evidenceOf(def);
+      if (!localBody(state, action.body)) return '它不在这个星系。';
+      const id = anomalyAt(state, action.body);
       if (!state.bodies[action.body]?.anomalyKnown || (id !== 'ruins' && id !== 'infrared')) return '这里没有已知的、可以调查的异常。';
       const have = state.evidence[id];
       if (have?.fine) return '已经查清了。';
@@ -337,9 +394,8 @@ function canSpecific(state: GameState, action: Action): string | null {
       return null;
     }
     case 'tune': {
-      const def = localBody(state, action.body);
-      if (!def) return '它不在这个星系。';
-      const id = evidenceOf(def);
+      if (!localBody(state, action.body)) return '它不在这个星系。';
+      const id = anomalyAt(state, action.body);
       if (!state.bodies[action.body]?.anomalyKnown || (id !== 'signal' && id !== 'pulsar')) return '这里没有已知的信号。';
       if (action.mode === 'self') return isSkill(action.skill) ? null : '技巧值要在 0 到 1 之间。';
       const have = state.evidence[id];
@@ -436,10 +492,10 @@ function spendDays(d: Draft, days: number, present: boolean): void {
 
 /**
  * 第二种时间：让世界过去若干年。负责能源、科研、探测器回报。
- * 命运由状态算出来，这里不用管它。
+ * 命运由状态算出来，这里不用管它。computeFactor 是这段时间留给科研的算力比例。
  */
-function passYears(d: Draft, years: number, kind: 'delegated' | 'sleep'): void {
-  const compute = computePerYear(d);
+function passYears(d: Draft, years: number, kind: 'delegated' | 'sleep', opts: { computeFactor?: number } = {}): void {
+  const compute = computePerYear(d) * (opts.computeFactor ?? 1);
   const startYear = d.year;
   const firstNew = d.log.length;
   d.energy += incomePerYear(d) * years;
@@ -506,9 +562,23 @@ function revealLeads(d: Draft): void {
     const def = LEADS[id];
     if (d.leads.includes(id) || d.visited.length - 1 < def.revealAfter) continue;
     d.leads.push(id);
-    if (def.body) d.bodies[def.body]!.anomalyKnown = true;
-    record(d, { t: 'lead', lead: id });
+    const place = leadPlace(d, id);
+    if (place) d.bodies[place.body]!.anomalyKnown = true;
+    record(d, { t: 'lead', lead: id, body: place?.body ?? null });
   }
+}
+
+/**
+ * 朝堂：取得第 k 类证据之后，提出这一局的第 k 件事。各派读了同样的新数据，各自要你签字。
+ * 一次只提一件；上一件裁决之后，如果证据已经够了，下一件接着提出。
+ */
+function proposeCourt(d: Draft): void {
+  if (d.pending || d.conclusion) return;
+  const next = Object.keys(d.rulings).length;
+  const item: CourtId | undefined = d.world.court[next];
+  if (!item || evidenceTypes(d) < next + 1) return;
+  d.pending = item;
+  record(d, { t: 'court', item });
 }
 
 /** 一条线索进展到哪一步。只看玩家已经拿到手的东西，三种真相下判断方法一样。 */
@@ -538,6 +608,12 @@ function arrive(d: Draft, to: SystemId, years: number, speed: number): void {
   if (first) d.visited.push(to);
   d.slingshot = null;
   d.authority += B.authority.perArrival;
+  // 你一露面，各派的不满慢慢平复。
+  const F = B.factions;
+  for (const f of FACTION_IDS) {
+    const gap = F.rest - d.support[f];
+    d.support[f] += Math.sign(gap) * Math.min(Math.abs(gap), F.recoverPerArrival);
+  }
   record(d, { t: 'arrive', system: to, from, years, speed, first });
 
   const sys = SYSTEMS[to];
@@ -546,12 +622,6 @@ function arrive(d: Draft, to: SystemId, years: number, speed: number): void {
     record(d, { t: 'radiation', days: sys.arrivalDays });
   }
   revealLeads(d);
-
-  const item = courtAt(to);
-  if (first && item && !d.rulings[item.id]) {
-    d.pending = item.id;
-    record(d, { t: 'court', item: item.id });
-  }
 }
 
 function shiftSupport(d: Draft, delta: Partial<Record<FactionId, number>> | undefined): void {
@@ -559,12 +629,20 @@ function shiftSupport(d: Draft, delta: Partial<Record<FactionId, number>> | unde
   for (const f of FACTION_IDS) d.support[f] = clamp(d.support[f] + (delta[f] ?? 0), 0, 100);
 }
 
-/** 结局表。规格：SLICE 第 7 节。 */
-export function judge(truth: TruthId, conclusion: TruthId, response: ResponseId, authority: number): EndingId {
+/** 这一局签下了这种真相下的陷阱。 */
+export function trapSigned(state: GameState): boolean {
+  return COURT_IDS.some((id) => state.rulings[id] === 'sign' && COURT[id].trap.truth === state.truth);
+}
+
+/**
+ * 结局表。规格：SLICE 第 7 节。
+ * 结论和回应都对，但早先签下了这种真相下的陷阱，是“迟悟”：看懂了，可文明已经被推上了同一条路。
+ */
+export function judge(truth: TruthId, conclusion: TruthId, response: ResponseId, authority: number, trapped = false): EndingId {
   const def = TRUTHS[truth];
   const rightReason = conclusion === truth;
   const rightResponse = response === def.response;
-  if (rightReason && rightResponse) return authority >= B.authority.threshold ? 'clear' : 'powerless';
+  if (rightReason && rightResponse) return trapped ? 'late' : authority >= B.authority.threshold ? 'clear' : 'powerless';
   if (!rightReason && (rightResponse || def.harmless.includes(response))) return 'lucky';
   return 'failed';
 }
@@ -580,8 +658,9 @@ function settle(d: Draft): void {
   for (const line of LINE_IDS) d.research.points[line] = round2(d.research.points[line]);
 
   if (d.ending) return;
+  proposeCourt(d);
   let ending: EndingId | null = null;
-  if (d.conclusion) ending = judge(d.truth, d.conclusion.truth, d.conclusion.response, d.authority);
+  if (d.conclusion) ending = judge(d.truth, d.conclusion.truth, d.conclusion.response, d.authority, trapSigned(d));
   else if (fate(d) >= B.fate.full) ending = 'undecided';
   else if (d.wakeDays <= 0) ending = 'sleep';
 
@@ -614,7 +693,7 @@ export function reduce(state: GameState, action: Action): GameState {
       break;
     }
     case 'investigate': {
-      const id = evidenceOf(findBody(action.body)!.body) as 'ruins' | 'infrared';
+      const id = anomalyAt(state, action.body) as 'ruins' | 'infrared';
       if (action.mode === 'self') spendDays(d, c.days, true);
       else passYears(d, c.years, 'delegated');
       const seed = d.evidence[id]?.seed ?? drawSeed(d);
@@ -623,7 +702,7 @@ export function reduce(state: GameState, action: Action): GameState {
       break;
     }
     case 'tune': {
-      const id = evidenceOf(findBody(action.body)!.body) as 'signal' | 'pulsar';
+      const id = anomalyAt(state, action.body) as 'signal' | 'pulsar';
       let clarity: number;
       if (action.mode === 'self') {
         spendDays(d, c.days, true);
@@ -684,7 +763,7 @@ export function reduce(state: GameState, action: Action): GameState {
       const failed = draw(d) < probeFailureRate(state);
       const where = Math.round(draw(d) * dist * 10) / 10;
       let lostAt: number | null = null;
-      if (TRUTHS[d.truth].evidence.probe.silenced) lostAt = Math.min(d.silenceRadius, dist);
+      if (d.world.readings.probe) lostAt = Math.min(d.silenceRadius, dist);
       else if (failed) lostAt = where;
       const etaYear = d.year + probeFlight(state, dist);
       const reportYear = lostAt === null ? etaYear : d.year + probeFlight(state, dist - lostAt);
@@ -710,9 +789,12 @@ export function reduce(state: GameState, action: Action): GameState {
       d.pending = null;
       record(d, { t: 'rule', item: action.item, decision: action.decision });
       if (action.decision === 'sign') {
+        d.authority += item.sign.authority;
         for (let i = 0; i < (item.sign.beacons ?? 0); i++) d.beaconYears.push(d.year);
         shiftSupport(d, item.sign.support);
         if (item.sign.researchPoints) for (const line of LINE_IDS) addPoints(d, line, item.sign.researchPoints);
+        if (item.sign.line) addPoints(d, item.sign.line.line, item.sign.line.points);
+        if (item.sign.wakeDays) d.wakeDays += item.sign.wakeDays;
       } else {
         shiftSupport(d, item.veto.support);
         d.authority += item.veto.authority;
@@ -726,10 +808,17 @@ export function reduce(state: GameState, action: Action): GameState {
     }
     case 'depart': {
       const t = travel(state, action.to);
-      for (const f of FACTION_IDS) {
-        if (d.support[f] < B.authority.lowSupport) d.authority -= B.authority.lowSupportPenalty;
+      // 支持太低的一派，这一程自行其是：在可逆的范围内自己动手，你的权威也跟着折损。
+      const rogue = FACTION_IDS.filter((f) => d.support[f] < B.factions.lowSupport);
+      for (const f of rogue) {
+        d.authority -= B.factions.rogueAuthority;
+        d.delegatedYears += B.factions.rogueDelegatedYears;
+        record(d, { t: 'rogue', faction: f });
+        if (f === 'outward') d.outwardYears.push(d.year);
+        if (f === 'guard' && d.arrays.length > 0) d.arrays.pop();
       }
-      passYears(d, t.years, 'sleep');
+      const computeFactor = rogue.includes('inward') ? 1 - B.factions.inwardComputeShare : 1;
+      passYears(d, t.years, 'sleep', { computeFactor });
       arrive(d, action.to, t.years, t.speed);
       break;
     }
@@ -754,10 +843,13 @@ export function reduce(state: GameState, action: Action): GameState {
 
 /** 界面能看到的一切。真相只在结局之后出现。 */
 export function publicView(state: GameState): PublicView {
-  const leads = state.leads.map((id) => ({ id, status: leadStatus(state, LEADS[id]) }));
+  const leads = state.leads.map((id) => {
+    const place = leadPlace(state, id);
+    return { id, status: leadStatus(state, LEADS[id]), system: place?.system ?? null, body: place?.body ?? null };
+  });
   /** 一个星系里各条线索里最靠前的那一步。 */
   const leadAt = (system: SystemId): LeadStatus | null => {
-    const here = leads.filter((l) => LEADS[l.id].system === system).map((l) => l.status);
+    const here = leads.filter((l) => l.system === system).map((l) => l.status);
     return here.includes('open') ? 'open' : here.includes('partial') ? 'partial' : here.length > 0 ? 'done' : null;
   };
 
@@ -784,7 +876,8 @@ export function publicView(state: GameState): PublicView {
 
   const bodies = SYSTEMS[state.location].bodies.map((def) => {
     const s = state.bodies[def.id]!;
-    const anomaly = s.anomalyKnown && def.anomaly ? (def.anomaly === 'pulsar' ? 'signal' : def.anomaly) : null;
+    const kind = s.anomalyKnown ? anomalyAt(state, def.id) : null;
+    const anomaly = kind === 'pulsar' ? 'signal' : kind;
     return {
       id: def.id,
       name: def.name,
@@ -847,7 +940,7 @@ export function publicView(state: GameState): PublicView {
     rulings: { ...state.rulings },
     leads,
     relics: RELIC_IDS.filter((r) => relicKnown(state, RELICS[r])).map((id) => ({ id, taken: state.relics[id] ?? null })),
-    evidence: observe(state.truth, state.evidence, state.probes),
+    evidence: observe(state.world.readings, state.evidence, state.probes),
     eliminated: state.eliminated,
     board: { ...state.board },
     album,
@@ -867,6 +960,7 @@ export function publicView(state: GameState): PublicView {
             signed: parts.signed,
           },
           weights: { ...TRUTHS[state.truth].weights },
+          readings: { ...state.world.readings },
         }
       : null,
   };

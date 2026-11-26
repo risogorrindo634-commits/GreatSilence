@@ -3,20 +3,20 @@
  */
 export const BALANCE = {
   start: {
-    wakeDays: 90,
+    wakeDays: 50,
     energy: 100,
-    authority: 50,
+    authority: 55,
     support: 50,
   },
 
   /** 规格：SLICE 第 3 节。 */
   fate: {
     full: 100,
-    timeFullYears: 1600,
-    conspicuityFull: 100,
-    delegationFullYears: 600,
+    timeFullYears: 1150,
+    conspicuityFull: 40,
+    delegationFullYears: 200,
     conspicuityPerArray: 8,
-    conspicuityPerBeacon: 40,
+    conspicuityPerBeacon: 25,
     conspicuityPerProbe: 5,
     /** 一座设施建成后，要过这么多年才完全暴露：光要走到，对方要反应。期间它的显眼度从零线性涨到满。 */
     exposureYears: 80,
@@ -33,8 +33,8 @@ export const BALANCE = {
 
   /** 亲自做的天数和交给 AI 的年数。规格：GDD 6.2。 */
   view: { days: 2 },
-  /** 亲自调查的天数随异常而定，见 systems.ts。 */
-  investigate: { years: 60 },
+  /** 调查：亲自做的天数按证据而定；交给 AI 花这么多年，只得到一张模糊的图。 */
+  investigate: { years: 60, days: { ruins: 12, infrared: 8 } },
   /** 遗物：亲自去取的天数见 relics.ts；交给 AI 花这么多年，只得到这一份收获。 */
   salvage: { years: 20, aiShare: 0.5 },
   /** 每采一次，下一次减半，减到原来的四分之一为止。 */
@@ -75,7 +75,7 @@ export const BALANCE = {
     /** 推进：各级的航速倍率，下标是级别。 */
     speed: [1, 1.25, 1.55, 1.9, 2.3, 2.8],
     /** 延寿：每一级增加的清醒日。 */
-    longevityDays: 8,
+    longevityDays: 6,
     /** 前几级自动生效；之后的每一级是一次改造，要执政官点头，代价是权威。 */
     longevityFreeLevels: 3,
     augmentAuthority: 6,
@@ -110,9 +110,22 @@ export const BALANCE = {
     /** 连续冷眠超过这么多年之后，流失加快。亲自做任何一件事都会让计数归零。 */
     longSleepAfter: 250,
     longSleepYearsPerPoint: 40,
-    /** 某一派支持度低于此值时，每次启航扣权威。 */
-    lowSupport: 30,
-    lowSupportPenalty: 4,
+  },
+
+  /** 各派。支持度低于 lowSupport 的一派，下一程自行其是，见 court.ts 的 ROGUE。 */
+  factions: {
+    lowSupport: 35,
+    /** 每一派自行其是，权威减这么多。 */
+    rogueAuthority: 3,
+    /** 每次抵达，各派的支持度向 rest 回落这么多。 */
+    rest: 50,
+    recoverPerArrival: 5,
+    /** 远望派擅自广播一程，显眼度加这么多（同样要过暴露期才算满）。 */
+    outwardConspicuity: 15,
+    /** 内省派把这一程的算力挪走这么多。 */
+    inwardComputeShare: 0.5,
+    /** 每一派自行其是一程，算作放权这么多年：文明在没有你的情况下自己做了主。 */
+    rogueDelegatedYears: 60,
   },
 
   evidence: {
@@ -122,6 +135,12 @@ export const BALANCE = {
     signalNoiseFloor: 0.02,
     infraredSize: 24,
     infraredNoise: 0.03,
+    /** AI 带回的红外图：每 3×3 格并成一格，再加这么多噪声。点源淹在噪声里，看得出看不出各半。 */
+    infraredCoarseBlock: 3,
+    infraredCoarseNoise: 0.07,
     ruinsSize: 9,
+    /** AI 带回的外观：每 3×3 格并成一格，再加这么多噪声。 */
+    ruinsCoarseBlock: 3,
+    ruinsCoarseNoise: 0.22,
   },
 } as const;

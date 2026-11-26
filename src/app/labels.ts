@@ -1,3 +1,4 @@
+import { BALANCE as B } from '../content/balance';
 import type { StarKind } from '../content/systems';
 import type { Cost, EndingId, EvidenceId, LineId } from '../core/types';
 
@@ -10,7 +11,7 @@ export const LINE_NAMES: Record<LineId, string> = {
 
 export const LINE_EFFECTS: Record<LineId, string> = {
   propulsion: '提高航速。探测器也跟着变快。',
-  longevity: '每一级多 8 个清醒日。前三级自动生效；第四、五级是改造，要你点头，代价是权威。',
+  longevity: `每一级多 ${B.research.longevityDays} 个清醒日。前三级自动生效；第四、五级是改造，要你点头，代价是权威。`,
   harvest: '提高阵列的产出。',
   cosmology: '一级：AI 调谐更清楚。二级：亲自调查少花 3 天。三级：探测器的故障从四分之一降到十分之一。四级：交给 AI 的调查只花一半的年份。五级：排除一种错误的解释。',
 };
@@ -18,6 +19,7 @@ export const LINE_EFFECTS: Record<LineId, string> = {
 export const ENDING_NAMES: Record<EndingId, string> = {
   clear: '明断',
   powerless: '知而不能行',
+  late: '迟悟',
   lucky: '侥幸',
   failed: '失察',
   undecided: '未决',
@@ -30,14 +32,6 @@ export const EVIDENCE_NAMES: Record<EvidenceId, string> = {
   ruins: '遗迹',
   probe: '探测器',
   pulsar: '周期信号',
-};
-
-export const EVIDENCE_SOURCES: Record<EvidenceId, string> = {
-  signal: '来自 K-41，在无光收到',
-  infrared: '在巨环的冰卫星上拍摄',
-  ruins: '晨昏的眼球世界',
-  probe: '派往 K-41，高速掠过',
-  pulsar: '在灯塔收到',
 };
 
 export const STAR_COLORS: Record<StarKind, string> = {

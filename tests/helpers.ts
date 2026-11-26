@@ -1,11 +1,14 @@
 import { BALANCE as B } from '../src/content/balance';
-import { COURT } from '../src/content/court';
+import { COURT, COURT_IDS } from '../src/content/court';
+import type { CourtId } from '../src/content/court';
 import { RELIC_IDS } from '../src/content/relics';
 import { SYSTEMS, SYSTEM_IDS } from '../src/content/systems';
 import type { SystemId } from '../src/content/systems';
 import { RESPONSE_IDS, TRUTHS, TRUTH_IDS } from '../src/content/truths';
 import type { TruthId } from '../src/content/truths';
-import { can, createGame, reduce } from '../src/core/game';
+import { nextTarget } from '../src/app/guide';
+import { remaining } from '../src/core/deduce';
+import { can, createGame, leadPlace, publicView, reduce } from '../src/core/game';
 import { nextRandom, seedState } from '../src/core/rng';
 import type { Action, GameState } from '../src/core/types';
 
@@ -14,7 +17,22 @@ export function rich(state: GameState): GameState {
   return { ...state, energy: 1000 };
 }
 
-/** 六个结局各造一个出来。 */
+/**
+ * 让这一局的第一件事是 item，然后到第一处线索取得一类证据，停在这件事的裁决之前。
+ * 给足能源，免得被跃迁的花费挡住。
+ */
+export function pendingWith(truth: TruthId, item: CourtId, seed = 20261111): GameState {
+  const base = rich(createGame(seed, truth));
+  const court = [item, ...COURT_IDS.filter((c) => c !== item)];
+  let s: GameState = { ...base, world: { ...base.world, court } };
+  const ruins = leadPlace(s, 'ruins')!;
+  s = reduce(s, { type: 'depart', to: ruins.system });
+  s = reduce(s, { type: 'investigate', mode: 'ai', body: ruins.body });
+  if (s.pending !== item) throw new Error(`没有提出 ${item}`);
+  return s;
+}
+
+/** 七个结局各造一个出来。 */
 export function everyEnding(seed: number): GameState[] {
   const conclude = (s: GameState, conclusion: TruthId, response: (typeof RESPONSE_IDS)[number]): GameState =>
     reduce(s, { type: 'conclude', conclusion, response });
@@ -32,9 +50,13 @@ export function everyEnding(seed: number): GameState[] {
     sleep = body ? reduce(sleep, { type: 'harvest', mode: 'self', body: body.id }) : reduce({ ...sleep, wakeDays: 2 }, { type: 'view', body: 'home-1' });
   }
 
+  // 签下猎手局里的陷阱（信标），再下对的结论：看懂了，只是晚了。
+  const late = reduce(pendingWith('hunter', 'beacon', seed), { type: 'rule', item: 'beacon', decision: 'sign' });
+
   return [
     conclude(createGame(seed, 'hunter'), 'hunter', 'silence'),
     conclude(powerless, 'hunter', 'silence'),
+    conclude(late, 'hunter', 'silence'),
     conclude(createGame(seed, 'hunter'), 'blackball', 'ban'),
     conclude(createGame(seed, 'hunter'), 'dream', 'covenant'),
     undecided,
@@ -68,41 +90,53 @@ export function allKeys(value: unknown, out = new Set<string>()): Set<string> {
   return out;
 }
 
-/** 处理掉待决事项：是陷阱就否决；不是陷阱而且签得起，就签。 */
+/** 处理掉待决事项：是陷阱就否决，不是就签。一件裁决之后可能紧接着提出下一件。 */
 export function ruleWisely(state: GameState): GameState {
-  if (!state.pending) return state;
-  const item = COURT[state.pending];
-  const sign: Action = { type: 'rule', item: item.id, decision: 'sign' };
-  const affordable = can(state, sign) === null && state.energy + (item.sign.energy ?? 0) >= 40;
-  if (item.trap.truth !== state.truth && affordable) return reduce(state, sign);
-  return reduce(state, { type: 'rule', item: item.id, decision: 'veto' });
+  let s = state;
+  while (s.pending && !s.ending) {
+    const item = COURT[s.pending];
+    s = reduce(s, { type: 'rule', item: item.id, decision: item.trap.truth === s.truth ? 'veto' : 'sign' });
+  }
+  return s;
 }
 
-/** 启航去下一站，并处理那里的待决事项。能源不够就先亲手采集。 */
+/** 启航去下一站，并处理待决事项。能源不够就先让 AI 去采集：清醒日要留给证据。 */
 export function goTo(state: GameState, to: SystemId): GameState {
-  let s = state;
+  let s = ruleWisely(state);
   for (let i = 0; i < 20 && can(s, { type: 'depart', to }) === '能源不够。'; i++) {
     const richest = [...SYSTEMS[s.location].bodies].sort((a, b) => s.bodies[a.id]!.harvested - s.bodies[b.id]!.harvested || b.resource - a.resource)[0]!;
-    s = reduce(s, { type: 'harvest', mode: 'self', body: richest.id });
+    s = reduce(s, { type: 'harvest', mode: 'ai', body: richest.id });
   }
   return ruleWisely(reduce(s, { type: 'depart', to }));
 }
 
 /**
- * 一条稳妥的路线：在故乡亲手建一座阵列，亲自取得遗迹、旧信号和红外三类证据，然后下对的结论。
+ * 一条稳妥的路线：在故乡亲手建一座阵列，照“下一步”走，亲自去取遗迹、旧信号和红外，
+ * 推到只剩一种解释就停；遗物和补给交给 AI，朝堂上的事看准了再签，然后下对的结论。
  * 用来证明每种真相都走得到“明断”。
  */
 export function carefulRoute(state: GameState): GameState {
-  let s = state;
-  s = play(s, { type: 'build', mode: 'self', skill: 0.8 });
-  s = goTo(s, 'g2');
-  s = goTo(s, 'm7');
-  s = play(s, { type: 'investigate', mode: 'self', body: 'm7-1' });
-  s = goTo(s, 'r3');
-  s = play(s, { type: 'tune', mode: 'self', body: 'r3-1', skill: 0.9 });
-  s = goTo(s, 'j14');
-  s = play(s, { type: 'investigate', mode: 'self', body: 'j14-2' });
-  return play(s, { type: 'conclude', conclusion: s.truth, response: TRUTHS[s.truth].response });
+  let s = play(state, { type: 'build', mode: 'self', skill: 0.8 });
+  const wanted = ['ruins', 'signal', 'infrared'];
+  for (let i = 0; i < 300 && !s.ending; i++) {
+    s = ruleWisely(s);
+    const view = publicView(s);
+    // 只剩一种解释就不再往下查：多查一站，命运就近一步。
+    if (remaining(view).length === 1 || wanted.every((id) => view.leads.find((l) => l.id === id)?.status === 'done')) break;
+    const next = nextTarget({ ...view, leads: view.leads.filter((l) => wanted.includes(l.id)) });
+    const richest = [...view.bodies].sort((a, b) => b.resource - a.resource)[0]!;
+    const harvest: Action = { type: 'harvest', mode: 'ai', body: richest.id };
+    let action: Action | null = null;
+    if (next.kind === 'here') {
+      action = next.lead === 'signal' ? { type: 'tune', mode: 'self', body: next.body, skill: 0.9 } : { type: 'investigate', mode: 'self', body: next.body };
+    } else if (next.kind === 'relic') action = { type: 'salvage', mode: 'ai', relic: next.relic };
+    else if (next.kind === 'detour') action = { type: 'depart', to: next.to };
+    else if (next.kind === 'travel') action = next.short > 0 ? harvest : { type: 'depart', to: next.to };
+    if (!action) break;
+    s = reduce(s, action);
+  }
+  s = ruleWisely(s);
+  return s.ending ? s : play(s, { type: 'conclude', conclusion: s.truth, response: TRUTHS[s.truth].response });
 }
 
 /** 当前状态下值得一试的全部操作，供随机游走用。 */

@@ -601,20 +601,6 @@ export function drawRuins(canvas: HTMLCanvasElement, cells: readonly (readonly R
       const shade = Math.round(30 + c.damage * 190);
       ctx.fillStyle = `rgb(${shade},${Math.round(shade * 0.55)},${Math.round(shade * 0.42)})`;
       ctx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
-      if (c.dir !== null) {
-        const len = cell * 0.36;
-        ctx.strokeStyle = BRIGHT;
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(px + cell / 2 - Math.cos(c.dir) * len, py + cell / 2 - Math.sin(c.dir) * len);
-        ctx.lineTo(px + cell / 2 + Math.cos(c.dir) * len, py + cell / 2 + Math.sin(c.dir) * len);
-        ctx.stroke();
-        // 箭头：断口朝向。
-        ctx.beginPath();
-        ctx.arc(px + cell / 2 + Math.cos(c.dir) * len, py + cell / 2 + Math.sin(c.dir) * len, 1.8, 0, Math.PI * 2);
-        ctx.fillStyle = BRIGHT;
-        ctx.fill();
-      }
     });
   });
 }

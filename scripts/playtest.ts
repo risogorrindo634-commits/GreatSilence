@@ -10,12 +10,13 @@
 import { execSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { COURT, COURT_IDS } from '../src/content/court';
+import { COURT } from '../src/content/court';
 import { RELICS } from '../src/content/relics';
 import { findBody, SYSTEMS } from '../src/content/systems';
-import { RESPONSES, TRUTHS, TRUTH_IDS } from '../src/content/truths';
+import { FEATURE_IDS, FEATURES, RESPONSES, TRUTHS, TRUTH_IDS } from '../src/content/truths';
 import type { TruthId } from '../src/content/truths';
-import { createGame, fate, reduce } from '../src/core/game';
+import { remaining } from '../src/core/deduce';
+import { createGame, fate, publicView, reduce } from '../src/core/game';
 import type { Action, EvidenceId, GameState, Mark } from '../src/core/types';
 import { ENDING_NAMES, EVIDENCE_NAMES } from '../src/app/labels';
 import { AGAIN_NAMES, IDLE_CAP_SECONDS, minutes, parseRecords } from '../src/app/record';
@@ -81,6 +82,8 @@ interface Played {
   state: GameState | null;
   /** 每一步之前的纪年。 */
   years: number[];
+  /** 重放时，走过几个星系（含故乡）之后只剩一种解释说得通；没到这一步是 null。 */
+  decided: number | null;
   problems: string[];
 }
 
@@ -100,19 +103,21 @@ function replayRecord(label: string, record: GameRecord, current: string): Playe
 
   let state = createGame(record.seed, record.truth ?? undefined);
   const years: number[] = [];
+  let decided: number | null = null;
   for (const [i, action] of record.actions.entries()) {
     years.push(state.year);
     try {
       state = reduce(state, action);
     } catch (error) {
       problems.push(`第 ${i + 1} 步（${describe(action)}）重放失败：${(error as Error).message}`);
-      return { label, record, state: null, years, problems };
+      return { label, record, state: null, years, decided, problems };
     }
+    if (decided === null && remaining(publicView(state)).length === 1) decided = state.visited.length;
   }
   if (record.ending && state.ending?.id !== record.ending) {
     problems.push(`重放出的结局是“${state.ending ? ENDING_NAMES[state.ending.id] : '没打完'}”，记录里是“${ENDING_NAMES[record.ending]}”。`);
   }
-  return { label, record, state, years, problems };
+  return { label, record, state, years, decided, problems };
 }
 
 // ---------------------------------------------------------------- 每一局的读数
@@ -146,13 +151,19 @@ function handsLine(actions: readonly Action[]): string {
 }
 
 function courtLine(s: GameState): string {
-  const out = COURT_IDS.flatMap((id) => {
+  const out = s.world.court.flatMap((id) => {
     const r = s.rulings[id];
     if (!r) return [];
     const trap = COURT[id].trap.truth === s.truth;
-    return [`${SYSTEMS[COURT[id].system].name}${r === 'sign' ? '签' : '否'}${trap ? '!' : ''}`];
+    return [`${COURT[id].short}${r === 'sign' ? '签' : '否'}${trap ? '!' : ''}`];
   });
   return out.join(' ') || '—';
+}
+
+/** 这一局里随机定下的那几条读数：这种真相在这些特征上两样都可能。 */
+function variantLine(s: GameState): string {
+  const odd = FEATURE_IDS.filter((f) => TRUTHS[s.truth].features[f] === 'either');
+  return odd.map((f) => (s.world.readings[f] ? FEATURES[f].yes : FEATURES[f].no)).join('；');
 }
 
 /** 推理板上最后留下的标记。 */
@@ -192,7 +203,7 @@ const pct = (x: number): string => `${Math.round(x * 100)}%`;
 const mark = (ok: boolean): string => (ok ? '达到' : '没达到');
 
 function report(played: Played[]): void {
-  const rows: string[][] = [['记录', '真相', '结论', '回应', '结局', '用时', '步数', '纪年', '命运', '权威', '证据', '亲自/AI', '签字', '再玩']];
+  const rows: string[][] = [['记录', '真相', '结论', '回应', '结局', '用时', '步数', '纪年', '命运', '权威', '证据', '亲自/AI', '签字', '定案', '再玩']];
   for (const p of played) {
     const s = p.state;
     const answers = p.record.answers;
@@ -215,12 +226,14 @@ function report(played: Played[]): void {
       evidenceLine(s),
       handsLine(p.record.actions),
       courtLine(s),
+      p.decided === null ? '没有' : `第 ${p.decided} 站`,
       answers?.again ? AGAIN_NAMES[answers.again] : '—',
     ]);
   }
   console.log(table(rows));
   console.log('\n证据：信号和脉冲后面是清晰度，红外和遗迹分粗细，探测器是有消息的艘数。');
-  console.log('亲自/AI：两种方式各做了几件事；手是小操作的平均成绩。签字后面带 ! 的是这种真相下的陷阱。\n');
+  console.log('亲自/AI：两种方式各做了几件事；手是小操作的平均成绩。签字后面带 ! 的是这种真相下的陷阱。');
+  console.log('定案：重放时按排除法，第几个星系起只剩一种解释说得通（只看细的结果）；“没有”是到结局也没到这一步。\n');
 
   const ok = played.filter((p) => p.state);
   const finished = ok.filter((p) => p.state!.ending);
@@ -257,6 +270,7 @@ function report(played: Played[]): void {
     console.log(`\n—— ${p.label}${p.state ? `（${TRUTHS[p.state.truth].name}，${p.state.ending ? ENDING_NAMES[p.state.ending.id] : '没打完'}）` : ''}`);
     for (const problem of p.problems) console.log(`  注意：${problem}`);
     if (p.state) {
+      console.log(`  这一局随机定下的读数：${variantLine(p.state)}`);
       for (const line of pauses(p)) console.log(`  ${line}`);
       console.log(`  推理板：${boardLine(p.state)}`);
     }
@@ -277,8 +291,16 @@ function seeds(perTruth = 4): void {
     if (found[t].length < perTruth) found[t].push(seed);
   }
   console.log('每种真相可用的种子。试玩链接后面加 ?seed=种子，例如 …/GreatSilence/?seed=' + found.dream[0] + '\n');
-  for (const t of TRUTH_IDS) console.log(`  ${TRUTHS[t].name}：${found[t].join('、')}`);
+  for (const t of TRUTH_IDS) {
+    console.log(`  ${TRUTHS[t].name}`);
+    for (const seed of found[t]) {
+      const s = createGame(seed);
+      const where = (['ruins', 'signal', 'infrared'] as const).map((id) => SYSTEMS[findBody(s.world.leads[id])!.system].name).join('/');
+      console.log(`    ${seed}：遗迹/旧信号/红外在 ${where}；随机定下的读数：${variantLine(s)}`);
+    }
+  }
   console.log('\n不要用 ?truth=，它会写在地址栏里。种子和真相的对应只取决于开局的第一个随机数，改 balance.ts 里的数值不会改变它。');
+  console.log('“随机定下的读数”：这种真相在这些证据上两样都可能，这一局抽到的是哪样。同一种真相里挑读数不同的几局，免得大家看到的都一样。');
 }
 
 // ---------------------------------------------------------------- 入口

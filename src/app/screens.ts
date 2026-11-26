@@ -3,19 +3,18 @@
  */
 import { AUGMENTS } from '../content/augments';
 import { BALANCE as B } from '../content/balance';
-import { COURT, COURT_IDS, FACTIONS, FACTION_IDS } from '../content/court';
+import { COURT, COURT_IDS, FACTIONS, FACTION_IDS, ROGUE } from '../content/court';
 import type { CourtDef } from '../content/court';
-import { ARCHIVE, LEADS } from '../content/leads';
+import { ARCHIVE, LEADS, leadText } from '../content/leads';
 import { RELICS } from '../content/relics';
-import { PROBE_TARGET, START_SYSTEM, SYSTEMS, distance } from '../content/systems';
+import { PROBE_TARGET, START_SYSTEM, SYSTEMS, distance, findBody } from '../content/systems';
 import type { SystemId } from '../content/systems';
-import { RESPONSES, RESPONSE_IDS, TRUTHS, TRUTH_IDS } from '../content/truths';
+import { FEATURES, FEATURE_IDS, RESPONSES, RESPONSE_IDS, TRUTHS, TRUTH_IDS, possible } from '../content/truths';
 import type { ResponseId, TruthId } from '../content/truths';
 import type { Action, EvidenceId, LeadStatus, LeadView, Observation, PublicView, RelicId } from '../core/types';
 import {
   ENDING_NAMES,
   EVIDENCE_NAMES,
-  EVIDENCE_SOURCES,
   LINE_EFFECTS,
   LINE_NAMES,
   costLabel,
@@ -23,7 +22,7 @@ import {
   num,
   speedLabel,
 } from './labels';
-import { leadNote, nextStep, placeName } from './guide';
+import { gap, leadNote, nextStep, placeName } from './guide';
 import { AGAIN_NAMES, recordSummary } from './record';
 import type { Scribe } from './scribe';
 import type { Store } from './store';
@@ -53,7 +52,13 @@ type Game = 'slingshot' | 'tune' | 'ignite';
 /** 一个带着操作的按钮。按钮上写明花的是哪一种时间、花多少；不能做时写明原因。 */
 function act(ctx: Ctx, label: string, action: Action, opts: { tone?: 'self' | 'ai' | 'plain'; game?: Game; confirm?: string; gain?: string } = {}): string {
   const reason = ctx.store.can(action);
-  const cost = costLabel(ctx.store.cost(action));
+  const spend = ctx.store.cost(action);
+  const cost = costLabel(spend);
+  // 用掉最后的清醒日，远征就结束了：先问一句。
+  const days = ctx.store.view().wakeDays;
+  const arrival = action.type === 'depart' ? SYSTEMS[action.to].arrivalDays : 0;
+  const last = spend.days > 0 && spend.days >= days ? '这会用完你最后的清醒日，远征就此结束。' : arrival > 0 && arrival >= days ? `那里的辐射会扣掉 ${arrival} 个清醒日，耗尽你最后的清醒日，远征就此结束。` : null;
+  if (last && !opts.confirm) opts = { ...opts, confirm: last };
   const attrs = [
     `class="btn ${opts.tone ?? 'plain'}"`,
     `data-act="${escapeHtml(JSON.stringify(action))}"`,
@@ -140,21 +145,21 @@ const LEAD_MARKS: Record<LeadStatus, string> = { open: '还没查', partial: '�
 /** 一条线索在它所在的星系里：说明，加上能做的事。 */
 function leadRow(ctx: Ctx, lead: LeadView): string {
   const def = LEADS[lead.id];
-  const body = def.body;
+  const body = lead.body;
   let actions = '';
   if (body && (def.evidence === 'signal' || def.evidence === 'pulsar')) {
     actions = `${act(ctx, '亲手调谐', { type: 'tune', mode: 'self', body, skill: 0 }, { tone: 'self', game: 'tune' })}${act(ctx, 'AI 调谐', { type: 'tune', mode: 'ai', body }, { tone: 'ai', gain: '结果较模糊' })}`;
   } else if (body) {
-    actions = `${act(ctx, '亲自调查', { type: 'investigate', mode: 'self', body }, { tone: 'self', gain: '结果细' })}${act(ctx, '交给 AI', { type: 'investigate', mode: 'ai', body }, { tone: 'ai', gain: '结果较粗' })}`;
+    actions = `${act(ctx, '亲自调查', { type: 'investigate', mode: 'self', body }, { tone: 'self', gain: '清楚的图和读数' })}${act(ctx, '交给 AI', { type: 'investigate', mode: 'ai', body }, { tone: 'ai', gain: '一张模糊的图' })}`;
   }
   const how =
     def.evidence === 'signal' || def.evidence === 'pulsar'
       ? '把它从噪声里调出来。调得越准，读到的越清楚。'
-      : '亲自调查得到细的结果，交给 AI 只得到粗的。';
+      : '亲自调查，带回清楚的图和读数；交给 AI，只带回一张模糊的图。';
   return `
     <div class="row lead ${lead.status}">
       <h4>线索：${def.title}<small>${LEAD_MARKS[lead.status]}</small></h4>
-      <p>${def.text}</p>
+      <p>${leadText(lead.id, lead.body)}</p>
       <p class="note">${lead.status === 'done' ? leadNote(ctx.store.view(), lead) : how}</p>
       ${lead.status === 'done' ? '' : `<div class="pair">${actions}</div>`}
     </div>`;
@@ -189,7 +194,7 @@ function relicRow(ctx: Ctx, id: RelicId, taken: 'self' | 'ai' | null): string {
 function eventCard(ctx: Ctx): string {
   const view = ctx.store.view();
   const here = view.systems.find((s) => s.current)!;
-  const leads = view.leads.filter((l) => LEADS[l.id].system === here.id);
+  const leads = view.leads.filter((l) => l.system === here.id);
   const rows = leads.map((l) => leadRow(ctx, l));
   for (const r of view.relics) if (RELICS[r.id].system === here.id) rows.push(relicRow(ctx, r.id, r.taken));
 
@@ -198,7 +203,7 @@ function eventCard(ctx: Ctx): string {
     rows.push(`
       <div class="row lead open">
         <h4>朝堂：${item.title}</h4>
-        <p>${item.proposerName}提请裁决。裁决之前不能启航。</p>
+        <p>${item.proposerName}读了新的证据，提请裁决。裁决之前不能启航。</p>
         <div class="pair">${ui('去朝堂', 'tab', 'court')}</div>
       </div>`);
   }
@@ -280,7 +285,7 @@ function bodyCaption(ctx: Ctx): string {
   const view = ctx.store.view();
   const body = view.bodies.find((b) => b.id === ctx.ui.body);
   if (!body) return '<p class="caption">点一个天体，看它是什么。虚线圈出的是线索指到的地方。</p>';
-  const lead = view.leads.find((l) => LEADS[l.id].body === body.id);
+  const lead = view.leads.find((l) => l.body === body.id);
   const relic = view.relics.find((r) => RELICS[r.id].body === body.id);
   const parts = [`${escapeHtml(body.given ?? body.name)}：`];
   if (lead) parts.push(`线索“${LEADS[lead.id].title}”。`);
@@ -308,11 +313,11 @@ function leadsCard(ctx: Ctx): string {
   const rows = view.leads
     .map((lead) => {
       const def = LEADS[lead.id];
-      const where = def.system ? placeName(def.system) : 'K-41';
+      const where = lead.system ? placeName(lead.system) : 'K-41';
       return `
         <li class="lead ${lead.status}">
           <b>${def.title}</b><small>${where} · ${LEAD_MARKS[lead.status]}</small>
-          <p>${def.text}</p>
+          <p>${leadText(lead.id, lead.body)}</p>
           <p class="note">${leadNote(view, lead)}</p>
         </li>`;
     })
@@ -332,7 +337,7 @@ export function mapScreen(ctx: Ctx): string {
         ? `<p class="note">弹弓还没做。启航时 AI 会按保守方案做，加速 ${Math.round(B.slingshot.ai * SYSTEMS[view.location].slingshot * 100)}%。</p>
            <div class="pair">${act(ctx, '亲手做弹弓', { type: 'slingshot', skill: 0 }, { tone: 'self', game: 'slingshot' })}</div>`
         : `<p class="note">弹弓已就绪：下一程加速 ${Math.round(view.slingshot * 100)}%。</p>`;
-    const leadsThere = view.leads.filter((l) => LEADS[l.id].system === dest.id);
+    const leadsThere = view.leads.filter((l) => l.system === dest.id);
     const relicsThere = view.relics.filter((r) => RELICS[r.id].system === dest.id && !r.taken);
     const notes = [
       ...leadsThere.map((l) => `<p class="note">线索：${LEADS[l.id].title}（${LEAD_MARKS[l.status]}）</p>`),
@@ -418,12 +423,14 @@ function effects(def: CourtDef, decision: 'sign' | 'veto'): string {
   const parts: string[] = [];
   const support = decision === 'sign' ? def.sign.support : def.veto.support;
   if (decision === 'sign') {
-    if (def.sign.beacons) parts.push('建成一座信标');
-    if (def.sign.energy) parts.push(`花 ${-def.sign.energy} 能源`);
+    if (def.sign.beacons) parts.push('建成一座信标，它会被看见');
+    if (def.sign.line) parts.push(`${LINE_NAMES[def.sign.line.line]}科研前进 ${def.sign.line.points} 点`);
     if (def.sign.researchRate) parts.push(`科研速度永久降为 ${Math.round(def.sign.researchRate * 10)} 成`);
+    if (def.sign.wakeDays) parts.push(`清醒日 +${def.sign.wakeDays}`);
     if (def.sign.researchPoints) parts.push(`四条科研线各前进 ${def.sign.researchPoints} 点`);
+    parts.push(`权威 +${def.sign.authority}`);
   } else {
-    parts.push('权威小幅上升');
+    parts.push(`权威 −${Math.abs(def.veto.authority)}`);
   }
   for (const f of FACTION_IDS) {
     const delta = support?.[f];
@@ -438,14 +445,14 @@ export function courtScreen(ctx: Ctx): string {
     <section class="card">
       <h3>你的权威<small>${num(view.authority)}</small></h3>
       ${meter(view.authority, 100, '', B.authority.threshold)}
-      <p class="note">到场、亲自做事、否决，权威上升；长睡和放权，权威下降。低于 ${B.authority.threshold} 时，你签下的回应没有人执行。</p>
+      <p class="note">到场、亲自做事、签字，权威上升；否决、长睡和放权，权威下降。低于 ${B.authority.threshold} 时，你签下的回应没有人执行。</p>
       ${FACTION_IDS.map(
-        (f) => `<div class="faction"><span>${FACTIONS[f].name}<small>${FACTIONS[f].chief}</small></span>${meter(view.support[f], 100, 'thin', B.authority.lowSupport)}<output>${num(view.support[f])}</output></div>`,
+        (f) => `<div class="faction"><span>${FACTIONS[f].name}<small>${FACTIONS[f].chief}</small></span>${meter(view.support[f], 100, 'thin', B.factions.lowSupport)}<output>${num(view.support[f])}</output></div>`,
       ).join('')}
-      <p class="note">一派的支持低于 ${B.authority.lowSupport} 时会各行其是，每次启航都折损你的权威。</p>
+      <p class="note">一派的支持低于 ${B.factions.lowSupport} 时，下一程它不等你点头，自己动手：${FACTION_IDS.map((f) => `${FACTIONS[f].name}${ROGUE[f].act}`).join('，')}。每一派各折损你 ${B.factions.rogueAuthority} 点权威，也算作放权 ${B.factions.rogueDelegatedYears} 年。你每露面一次，各派的不满就平复一些。</p>
     </section>`;
 
-  let pending = '<section class="card"><h3>没有待决的事</h3><p>需要你签字的事，会在抵达某些星系时提出。</p></section>';
+  let pending = '<section class="card"><h3>没有待决的事</h3><p>需要你签字的事，在你取得新一类证据之后提出：各派读了同样的数据，各自要你签字。</p></section>';
   if (view.pending) {
     const def = COURT[view.pending];
     const reports = ctx.scribe
@@ -473,17 +480,33 @@ export function courtScreen(ctx: Ctx): string {
 
 // ---------------------------------------------------------------- 推理
 
-function evidenceCard(o: Observation): string {
-  const quality = o.kind === 'signal' ? `清晰度 ${o.clarity.toFixed(2)}` : o.kind === 'probe' ? `${o.reports.length} 艘有消息` : o.fine ? '细' : '粗';
-  let figure = '';
-  if (o.kind === 'signal') figure = `<canvas class="chart" data-draw="evidence" data-id="${o.id}"></canvas>`;
-  else if (o.kind === 'infrared') figure = o.grid ? `<canvas class="chart square" data-draw="evidence" data-id="infrared"></canvas><p class="caption">K-41 周围的红外图。十字是恒星的位置，它的光已扣除。</p>` : '';
-  else if (o.kind === 'ruins') figure = o.cells ? `<canvas class="chart square" data-draw="evidence" data-id="ruins"></canvas><p class="caption">损毁分布：越亮损毁越重，短线是断口的朝向。</p>` : '';
-  else figure = `<canvas class="chart" data-draw="evidence" data-id="probe"></canvas><p class="caption">每艘一行，右端是 K-41。圆圈是顺利掠过，叉号是它停止回传的位置。</p>`;
+/** 一条证据是在哪里取得的：这一局线索落在哪里。 */
+function evidenceSource(view: PublicView, id: EvidenceId): string {
+  if (id === 'probe') return '派往 K-41，高速掠过';
+  const lead = view.leads.find((l) => LEADS[l.id].evidence === id);
+  const found = lead?.body ? findBody(lead.body) : undefined;
+  if (!found) return '';
+  const where = `${placeName(found.system)}的${found.body.name}`;
+  return id === 'signal' ? `来自 K-41，在${gap(where)}收到` : id === 'infrared' ? `在${gap(where)}拍摄` : where;
+}
+
+const CAPTIONS: Record<'signal' | 'pulsar' | 'infrared' | 'ruins' | 'probe', [string, string]> = {
+  signal: ['横轴是整段记录，从最早到中断；纵轴是功率。', '横轴是整段记录，从最早到中断；纵轴是功率。'],
+  pulsar: ['横轴是时间，纵轴是功率。', '横轴是时间，纵轴是功率。'],
+  infrared: ['K-41 周围的红外图。十字是恒星的位置，它的光已扣除。', 'AI 带回的低分辨率图：每一格是九格并成的，噪声更大。十字是恒星的位置。'],
+  ruins: ['损毁分布：越亮损毁越重。', 'AI 带回的外观：每一格是九格并成的，噪声更大。越亮损毁越重。'],
+  probe: ['每艘一行，右端是 K-41。圆圈是顺利掠过，叉号是它停止回传的位置。', '每艘一行，右端是 K-41。圆圈是顺利掠过，叉号是它停止回传的位置。'],
+};
+
+function evidenceCard(view: PublicView, o: Observation): string {
+  const clear = o.kind === 'infrared' || o.kind === 'ruins' ? o.fine : true;
+  const quality = o.kind === 'signal' ? `清晰度 ${o.clarity.toFixed(2)}` : o.kind === 'probe' ? `${o.reports.length} 艘有消息` : o.fine ? '清楚' : '模糊';
+  const square = o.kind === 'infrared' || o.kind === 'ruins' ? ' square' : '';
   return `
     <section class="card evidence">
-      <h3>${EVIDENCE_NAMES[o.id]}<small>${EVIDENCE_SOURCES[o.id]} · 第 ${o.year} 年 · ${quality}</small></h3>
-      ${figure}
+      <h3>${EVIDENCE_NAMES[o.id]}<small>${evidenceSource(view, o.id)} · 第 ${o.year} 年 · ${quality}</small></h3>
+      <canvas class="chart${square}" data-draw="evidence" data-id="${o.id}"></canvas>
+      <p class="caption">${CAPTIONS[o.id][clear ? 0 : 1]}</p>
       <ul class="plain facts-list">${o.facts.map((f) => `<li>${escapeHtml(f)}</li>`).join('')}</ul>
     </section>`;
 }
@@ -494,10 +517,8 @@ export function boardScreen(ctx: Ctx): string {
   const real: EvidenceId[] = ['signal', 'infrared', 'ruins', 'probe'];
   const missing = real.filter((id) => !have.has(id));
 
-  const cards = view.evidence.map(evidenceCard).join('');
-  const todo = missing.length
-    ? `<p class="caption">还没有取得：${missing.map((id) => `${EVIDENCE_NAMES[id]}（${EVIDENCE_SOURCES[id]}）`).join('，')}。</p>`
-    : '';
+  const cards = view.evidence.map((o) => evidenceCard(view, o)).join('');
+  const todo = missing.length ? `<p class="caption">还没有取得：${missing.map((id) => EVIDENCE_NAMES[id]).join('，')}。它们在哪里，看“星图”里的线索。</p>` : '';
 
   const head = TRUTH_IDS.map((t) => `<th class="${view.eliminated === t ? 'out' : ''}">${TRUTHS[t].name}</th>`).join('');
   const rows = view.evidence
@@ -519,7 +540,7 @@ export function boardScreen(ctx: Ctx): string {
     : '<p>还没有证据。证据要到各个星系去取，或者派探测器。</p>';
 
   const theories = TRUTH_IDS.map(
-    (t) => `<li class="${view.eliminated === t ? 'out' : ''}"><b>${TRUTHS[t].name}</b>：${TRUTHS[t].summary}${view.eliminated === t ? '（宇宙规律研究已排除）' : ''}</li>`,
+    (t) => `<li class="${view.eliminated === t ? 'out' : ''}"><b>${TRUTHS[t].name}</b>：${TRUTHS[t].story}${view.eliminated === t ? '（宇宙规律研究已排除）' : ''}</li>`,
   ).join('');
 
   const pick = (kind: 'conclusion' | 'response', id: string, label: string, text: string, on: boolean): string =>
@@ -544,7 +565,7 @@ export function boardScreen(ctx: Ctx): string {
 
   return `
     ${hint(ctx)}
-    <section class="card"><h3>三种解释</h3><ul class="plain">${theories}</ul></section>
+    <section class="card"><h3>三种解释</h3><p class="note">如果是这样，世界会是什么样子。每一条证据只量一件事：拿它和这三段对照，看哪一种说得通，哪一种说不通。</p><ul class="plain">${theories}</ul></section>
     ${cards}${todo}
     <section class="card"><h3>推理板</h3>${table}</section>
     ${conclude}`;
@@ -606,20 +627,19 @@ export function endingScreen(ctx: Ctx): string {
     const def = COURT[id];
     const ruling = view.rulings[id];
     const trap = def.trap.truth === end.truth;
-    const mine = ruling === 'sign' ? '你签了' : ruling === 'veto' ? '你否决了' : '你没有遇到';
+    const mine = ruling === 'sign' ? '你签了' : ruling === 'veto' ? '你否决了' : '它还没有被提出';
     return `<li>${def.title}：${mine}。${trap ? '<b>在这种真相下它是陷阱。</b>' : `它在“${TRUTHS[def.trap.truth].name}”的局里才是陷阱。`}</li>`;
   }).join('');
 
   const got = new Set(view.evidence.map((o) => o.id));
-  const table: [EvidenceId, string, readonly string[]][] = [
-    ['signal', '旧信号', [truth.evidence.signal.detail]],
-    ['infrared', '红外', truth.evidence.infrared.fine],
-    ['ruins', '遗迹', truth.evidence.ruins.fine],
-    ['probe', '探测器', [truth.evidence.probe.reveal]],
-  ];
-  const evidence = table
-    .map(([id, name, facts]) => `<li><b>${name}</b>${got.has(id) ? '' : '（你没有取得）'}：${facts.map(escapeHtml).join('')}</li>`)
-    .join('');
+  const evidence = FEATURE_IDS.map((f) => {
+    const value = end.readings[f];
+    const what = value ? FEATURES[f].yes : FEATURES[f].no;
+    const why = truth.reveal[f][value ? 'yes' : 'no'] ?? '';
+    const also = TRUTH_IDS.filter((t) => t !== end.truth && possible(t, f).includes(value)).map((t) => `“${TRUTHS[t].name}”`);
+    const shared = also.length ? `这一条在${also.join('')}的局里也说得通。` : '';
+    return `<li><b>${EVIDENCE_NAMES[f]}</b>${got.has(f) ? '' : '（你没有取得）'}：${what}。${why}${shared}</li>`;
+  }).join('');
 
   const record = ctx.store.record();
   const answers = ctx.store.answers();

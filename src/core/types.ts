@@ -2,9 +2,10 @@ import type { CourtId, FactionId } from '../content/court';
 import type { LeadId } from '../content/leads';
 import type { RelicId } from '../content/relics';
 import type { AnomalyKind, BodyKind, StarKind, SystemId } from '../content/systems';
-import type { ResponseId, TruthId } from '../content/truths';
+import type { Feature, ResponseId, TruthId } from '../content/truths';
+import type { PlacedLead } from '../content/leads';
 
-export type { CourtId, FactionId, LeadId, RelicId, SystemId, TruthId, ResponseId };
+export type { CourtId, FactionId, Feature, LeadId, PlacedLead, RelicId, SystemId, TruthId, ResponseId };
 
 export type Mode = 'self' | 'ai';
 export type LineId = 'propulsion' | 'longevity' | 'harvest' | 'cosmology';
@@ -16,7 +17,7 @@ export const EVIDENCE_IDS: readonly EvidenceId[] = ['signal', 'infrared', 'ruins
 
 export type Mark = 'support' | 'against' | 'unknown';
 
-export type EndingId = 'clear' | 'powerless' | 'lucky' | 'failed' | 'undecided' | 'sleep';
+export type EndingId = 'clear' | 'powerless' | 'late' | 'lucky' | 'failed' | 'undecided' | 'sleep';
 
 /** 一处天体上玩家留下的痕迹。 */
 export interface BodyState {
@@ -80,7 +81,8 @@ export type LogEvent =
   | { t: 'radiation'; days: number }
   | { t: 'view'; body: string }
   | { t: 'name'; body: string; name: string }
-  | { t: 'lead'; lead: LeadId }
+  | { t: 'lead'; lead: LeadId; body: string | null }
+  | { t: 'rogue'; faction: FactionId }
   | { t: 'salvage'; mode: Mode; relic: RelicId }
   | { t: 'investigate'; mode: Mode; body: string; evidence: EvidenceId }
   | { t: 'tune'; mode: Mode; body: string; evidence: EvidenceId; clarity: number }
@@ -104,12 +106,26 @@ export type LogEntry = LogEvent & { year: number };
  * 完整的状态。可以直接转成 JSON 存档。
  * 真相在这里，界面拿不到这个对象，只拿得到 PublicView。
  */
+/**
+ * 这一局的世界：开局时由真相和种子定下，之后不变。
+ * 读数决定玩家看到的一切证据；真相只通过读数影响证据。
+ */
+export interface World {
+  /** 四个特征这一局的读数，true 表示有。见 content/truths.ts。 */
+  readings: Record<Feature, boolean>;
+  /** 遗迹、旧信号、红外三条线索这一局在哪个天体上。 */
+  leads: Record<PlacedLead, string>;
+  /** 三件需要签字的事提出的先后。 */
+  court: CourtId[];
+}
+
 export interface GameState {
-  version: 4;
+  version: 5;
   seed: number;
   rng: number;
   truth: TruthId;
-  /** 猎手的局里探测器失联的距离。每局都抽，别的真相下用不上。 */
+  world: World;
+  /** 探测器总在同一个距离上失联的那种局里，这个距离是多少。每局都抽，用不上就不用。 */
   silenceRadius: number;
 
   /** 远征开始以来的世界年。 */
@@ -138,6 +154,8 @@ export interface GameState {
   arrays: ArrayState[];
   /** 每座信标建成的年份。 */
   beaconYears: number[];
+  /** 远望派每次擅自广播的年份。 */
+  outwardYears: number[];
   probes: ProbeState[];
 
   research: {
@@ -203,6 +221,8 @@ export interface SignalObservation {
   /** 功率随时间的采样。 */
   series: number[];
   facts: string[];
+  /** 量得出来时，末段功率是否攀升；量不出来，或者是干扰项，是 null。 */
+  reading: boolean | null;
   /** 只对干扰项有意义：true 表示已认出是自然现象，null 表示还认不出。 */
   natural: boolean | null;
 }
@@ -212,16 +232,16 @@ export interface InfraredObservation {
   kind: 'infrared';
   year: number;
   fine: boolean;
-  /** 热图。粗略结果没有成像。 */
-  grid: number[][] | null;
+  /** 热图。粗略结果是一张分辨率更低、噪声更大的图。 */
+  grid: number[][];
   facts: string[];
+  /** 细的结果才有读数：有没有又暗又冷的致密点源。粗的是 null，要玩家自己看图。 */
+  reading: boolean | null;
 }
 
 export interface RuinsCell {
   /** 损毁程度，0 到 1。 */
   damage: number;
-  /** 断口的朝向，弧度；没有断口时是 null。 */
-  dir: number | null;
 }
 
 export interface RuinsObservation {
@@ -229,9 +249,11 @@ export interface RuinsObservation {
   kind: 'ruins';
   year: number;
   fine: boolean;
-  /** 损毁分布图。粗略结果没有。 */
-  cells: RuinsCell[][] | null;
+  /** 损毁分布图。粗略结果是一张分辨率更低、噪声更大的图。 */
+  cells: RuinsCell[][];
   facts: string[];
+  /** 细的结果才有读数：是否被毁。粗的是 null，要玩家自己看图。 */
+  reading: boolean | null;
 }
 
 /** 一艘有了消息的探测器。 */
@@ -297,6 +319,9 @@ export type LeadStatus = 'open' | 'partial' | 'done';
 export interface LeadView {
   id: LeadId;
   status: LeadStatus;
+  /** 这一局它在哪里；K-41 是 null。 */
+  system: SystemId | null;
+  body: string | null;
 }
 
 export interface LineView {
@@ -317,6 +342,8 @@ export interface EndingView {
   /** 命运的精确数值，以及各项各占多少。结局之前界面只看得到格数。 */
   fate: { total: number; time: number; conspicuity: number; delegation: number; signed: number };
   weights: { time: number; conspicuity: number; delegation: number };
+  /** 这一局四个特征的读数，揭晓时用来说明每条证据是怎么来的。 */
+  readings: Record<Feature, boolean>;
 }
 
 /** 界面能看到的一切。没有真相，直到结局。 */

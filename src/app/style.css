@@ -680,6 +680,7 @@ table.board {
 }
 
 .ending.undecided,
+.ending.late,
 .ending.failed,
 .ending.sleep {
   border-color: var(--danger);
